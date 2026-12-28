@@ -22,15 +22,24 @@ function mark(rows,id,kind,card,result,assisted){const next=rows.filter(r=>!(r.i
 function stats(rows,card,kind){const r=rows.filter(x=>x.card===card&&x.kind===kind);const a=r.filter(x=>!x.assisted&&!x.legacy);return {correct:a.filter(x=>x.result).length,tried:a.length,assisted:r.filter(x=>x.assisted).length,legacy:r.filter(x=>x.legacy).length}}
 function reportGroups(rows,cards,kind){
  const groups={always:[],sometimes:[],never:[],untested:[]};
- for(const card of cards){const s=stats(rows,card,kind);const group=!s.tried?'untested':s.correct===s.tried?'always':s.correct===0?'never':'sometimes';groups[group].push({card,...s})}
+ for(const card of cards){const s=stats(rows,card,kind);const group=!s.tried?'untested':s.correct===s.tried?'always':s.correct===0?'never':'sometimes';const history=rows.filter(x=>x.card===card&&x.kind===kind&&!x.assisted&&!x.legacy).sort((a,b)=>Date.parse(a.time)-Date.parse(b.time));groups[group].push({card,...s,history})}
  return groups
+}
+function progressByDate(rows){
+ const days=new Map();
+ for(const r of rows.filter(x=>!x.assisted&&!x.legacy).sort((a,b)=>Date.parse(a.time)-Date.parse(b.time))){
+  const d=new Date(r.time),date=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+  if(!days.has(date))days.set(date,{date,name:{correct:0,tried:0,cards:new Set()},sound:{correct:0,tried:0,cards:new Set()},word:{correct:0,tried:0,cards:new Set()}});
+  const bucket=days.get(date)[r.kind];bucket.tried++;bucket.correct+=Number(r.result);bucket.cards.add(r.card)
+ }
+ return [...days.values()].map(d=>({date:d.date,...Object.fromEntries(['name','sound','word'].map(k=>[k,{correct:d[k].correct,tried:d[k].tried,distinct:d[k].cards.size}]))}))
 }
 function validWord(x){return typeof x==='string'&&/^[A-Za-z][A-Za-z'-]{0,39}$/.test(x)}
 function cleanWords(raw){return [...new Set(raw.split(/[\s,;]+/).filter(validWord).map(w=>w.toLowerCase()==='i'?'I':w.toLowerCase()))]}
 function parseOldCSV(raw){const lines=raw.replace(/^\uFEFF/,'').trim().split(/\r?\n/);if(lines.shift()!=='Date,Letter,Name,Sound')throw Error('Choose an old alphabet CSV or a backup JSON.');let out=[];for(const line of lines){const [time,card,n,s]=line.split(',');if(!letters.includes(card)||!Number.isFinite(Date.parse(time)))continue;for(const [kind,v] of [['name',n],['sound',s]])if(v==='Correct'||v==='Not yet')out.push({id:'old-'+time+'-'+card,kind,card,result:v==='Correct',assisted:false,legacy:true,time});}return out}
 function validRow(r){return r&&typeof r.id==='string'&&['name','sound','word'].includes(r.kind)&&(r.kind==='word'?validWord(r.card):letters.includes(r.card))&&typeof r.result==='boolean'&&typeof r.assisted==='boolean'&&Number.isFinite(Date.parse(r.time))}
 function mergeRows(old,newRows){const m=new Map(old.map(r=>[r.id+'|'+r.kind,r]));for(const r of newRows.filter(validRow)){const k=r.id+'|'+r.kind;if(!m.has(k))m.set(k,r)}return [...m.values()].sort((a,b)=>Date.parse(a.time)-Date.parse(b.time))}
-if(typeof module!=='undefined')module.exports={letters,pics,defaults,shuffle,combine,mark,stats,reportGroups,cleanWords,parseOldCSV,mergeRows,soundWords,soundParts};
+if(typeof module!=='undefined')module.exports={letters,pics,defaults,shuffle,combine,mark,stats,reportGroups,progressByDate,cleanWords,parseOldCSV,mergeRows,soundWords,soundParts};
 if(typeof document!=='undefined'){
 const $=id=>document.getElementById(id);
 let data={records:[],custom:[],selected:['s1']};let section='letters',ld=shuffle(letters),li=0,lf=false,lround=makeId(),pictureIndex=0,letterClued=new Set(),wd=[],wi=0,wround=makeId(),mode='learn',wordClued=new Set();
@@ -119,12 +128,31 @@ function paintReport(rows,cards,kind,target){
    const card=document.createElement('strong');card.textContent=kind==='word'?item.card:item.card+' '+item.card.toLowerCase();
    const count=document.createElement('span');count.textContent=item.tried?item.correct+' / '+item.tried+' correct':item.assisted?'Assisted only':item.legacy?'Older marks only':'Not tested';
    tile.append(card,count);
+   if(item.history.length){const seq=document.createElement('div');seq.className='attempt-sequence';const recent=item.history.slice(-12);
+    seq.setAttribute('aria-label','Most recent independent attempts, oldest to newest: '+recent.map(x=>x.result?'correct':'not yet').join(', '));
+    if(item.history.length>12){const more=document.createElement('span');more.textContent='…';seq.append(more)}
+    for(const r of recent){const dot=document.createElement('span');dot.className='attempt-dot '+(r.result?'correct':'miss');dot.textContent=r.result?'✓':'×';dot.title=new Date(r.time).toLocaleString()+' — '+(r.result?'Correct':'Not yet');dot.setAttribute('aria-hidden','true');seq.append(dot)}tile.append(seq)
+   }
    if(item.tried===1||item.assisted||item.legacy){const extra=document.createElement('small');extra.textContent=[item.tried===1?'1 attempt only':'',item.assisted?item.assisted+' assisted':'',item.legacy?item.legacy+' older marks':''].filter(Boolean).join(' · ');tile.append(extra)}
    tiles.append(tile)
   }panel.append(tiles);el.append(panel)
  }
 }
-function paintRecords(){const r=data.records;const wordList=[...new Set(sets().flatMap(s=>s.words).concat(r.filter(x=>x.kind==='word').map(x=>x.card)))];paintReport(r,letters,'name','report-names');paintReport(r,letters,'sound','report-sounds');paintReport(r,wordList,'word','report-words');$('summary').textContent=r.length+' observations saved · '+r.filter(x=>x.result&&!x.assisted&&!x.legacy).length+' unassisted correct';$('alphabet-rows').replaceChildren(...letters.map(l=>row([l+' '+l.toLowerCase(),statLabel(stats(r,l,'name')),statLabel(stats(r,l,'sound'))])));$('word-rows').replaceChildren(...wordList.map(w=>{const s=stats(r,w,'word');return row([w,s.tried?s.correct+' / '+s.tried:'—',s.assisted||'—'])}));$('recent-rows').replaceChildren(...r.slice(-30).reverse().map(x=>row([x.card+' ('+x.kind+')',(x.result?'Correct':'Not yet')+(x.legacy?' · prior record':x.assisted?' · assisted':''),new Date(x.time).toLocaleString()])))}
+function paintProgress(rows){
+ const el=$('progress-days');el.replaceChildren();const days=progressByDate(rows);
+ if(!days.length){const p=document.createElement('p');p.className='report-empty';p.textContent='Independent results will appear here as Robert practices.';el.append(p);return}
+ for(const d of days.slice(-14)){
+  const section=document.createElement('section');section.className='day-progress';
+  const date=document.createElement('h3');date.textContent=new Date(d.date+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'});section.append(date);
+  for(const [k,label] of [['name','Names'],['sound','Sounds'],['word','Sight words']]){
+   const b=d[k],line=document.createElement('div');line.className='day-result';
+   const title=document.createElement('strong');title.textContent=label;
+   const count=document.createElement('span');count.textContent=b.tried?b.correct+' / '+b.tried+' correct · '+b.distinct+' different':'Not tested';
+   const meter=document.createElement('div');meter.className='result-bar';meter.setAttribute('aria-hidden','true');const fill=document.createElement('span');fill.style.width=(b.tried?100*b.correct/b.tried:0)+'%';meter.append(fill);line.append(title,count,meter);section.append(line)
+  }el.append(section)
+ }
+}
+function paintRecords(){const r=data.records;const wordList=[...new Set(sets().flatMap(s=>s.words).concat(r.filter(x=>x.kind==='word').map(x=>x.card)))];paintProgress(r);paintReport(r,letters,'name','report-names');paintReport(r,letters,'sound','report-sounds');paintReport(r,wordList,'word','report-words');$('summary').textContent=r.length+' observations saved · '+r.filter(x=>x.result&&!x.assisted&&!x.legacy).length+' unassisted correct';$('alphabet-rows').replaceChildren(...letters.map(l=>row([l+' '+l.toLowerCase(),statLabel(stats(r,l,'name')),statLabel(stats(r,l,'sound'))])));$('word-rows').replaceChildren(...wordList.map(w=>{const s=stats(r,w,'word');return row([w,s.tried?s.correct+' / '+s.tried:'—',s.assisted||'—'])}));$('recent-rows').replaceChildren(...r.slice(-30).reverse().map(x=>row([x.card+' ('+x.kind+')',(x.result?'Correct':'Not yet')+(x.legacy?' · prior record':x.assisted?' · assisted':''),new Date(x.time).toLocaleString()])))}
 function download(content,name,type){const url=URL.createObjectURL(new Blob([content],{type}));const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 $('export-csv').onclick=()=>download(['Date,Card,Skill,Result,Assistance',...data.records.map(r=>[r.time,r.card,r.kind,r.result?'Correct':'Not yet',r.legacy?'Not recorded':r.assisted?'Assisted':'Independent'].join(','))].join('\r\n'),'reading-practice-results.csv','text/csv');
 $('backup').onclick=()=>download(JSON.stringify(data,null,2),'reading-practice-backup.json','application/json');
