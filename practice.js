@@ -20,12 +20,17 @@ function combine(sets,selected){return [...new Set(sets.filter(s=>selected.inclu
 function makeId(){return Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)}
 function mark(rows,id,kind,card,result,assisted){const next=rows.filter(r=>!(r.id===id&&r.kind===kind));const old=rows.find(r=>r.id===id&&r.kind===kind);if(!old||old.result!==result||old.assisted!==assisted)next.push({id,kind,card,result,assisted,time:new Date().toISOString()});return next}
 function stats(rows,card,kind){const r=rows.filter(x=>x.card===card&&x.kind===kind);const a=r.filter(x=>!x.assisted&&!x.legacy);return {correct:a.filter(x=>x.result).length,tried:a.length,assisted:r.filter(x=>x.assisted).length,legacy:r.filter(x=>x.legacy).length}}
+function reportGroups(rows,cards,kind){
+ const groups={always:[],sometimes:[],never:[],untested:[]};
+ for(const card of cards){const s=stats(rows,card,kind);const group=!s.tried?'untested':s.correct===s.tried?'always':s.correct===0?'never':'sometimes';groups[group].push({card,...s})}
+ return groups
+}
 function validWord(x){return typeof x==='string'&&/^[A-Za-z][A-Za-z'-]{0,39}$/.test(x)}
 function cleanWords(raw){return [...new Set(raw.split(/[\s,;]+/).filter(validWord).map(w=>w.toLowerCase()==='i'?'I':w.toLowerCase()))]}
 function parseOldCSV(raw){const lines=raw.replace(/^\uFEFF/,'').trim().split(/\r?\n/);if(lines.shift()!=='Date,Letter,Name,Sound')throw Error('Choose an old alphabet CSV or a backup JSON.');let out=[];for(const line of lines){const [time,card,n,s]=line.split(',');if(!letters.includes(card)||!Number.isFinite(Date.parse(time)))continue;for(const [kind,v] of [['name',n],['sound',s]])if(v==='Correct'||v==='Not yet')out.push({id:'old-'+time+'-'+card,kind,card,result:v==='Correct',assisted:false,legacy:true,time});}return out}
 function validRow(r){return r&&typeof r.id==='string'&&['name','sound','word'].includes(r.kind)&&(r.kind==='word'?validWord(r.card):letters.includes(r.card))&&typeof r.result==='boolean'&&typeof r.assisted==='boolean'&&Number.isFinite(Date.parse(r.time))}
 function mergeRows(old,newRows){const m=new Map(old.map(r=>[r.id+'|'+r.kind,r]));for(const r of newRows.filter(validRow)){const k=r.id+'|'+r.kind;if(!m.has(k))m.set(k,r)}return [...m.values()].sort((a,b)=>Date.parse(a.time)-Date.parse(b.time))}
-if(typeof module!=='undefined')module.exports={letters,pics,defaults,shuffle,combine,mark,stats,cleanWords,parseOldCSV,mergeRows,soundWords,soundParts};
+if(typeof module!=='undefined')module.exports={letters,pics,defaults,shuffle,combine,mark,stats,reportGroups,cleanWords,parseOldCSV,mergeRows,soundWords,soundParts};
 if(typeof document!=='undefined'){
 const $=id=>document.getElementById(id);
 let data={records:[],custom:[],selected:['s1']};let section='letters',ld=shuffle(letters),li=0,lf=false,lround=makeId(),pictureIndex=0,letterClued=new Set(),wd=[],wi=0,wround=makeId(),mode='learn',wordClued=new Set();
@@ -34,7 +39,7 @@ try{const stored=JSON.parse(localStorage.getItem(key)||'null');if(stored){data={
 const sets=()=>[...defaults,...data.custom];
 function save(){try{localStorage.setItem(key,JSON.stringify(data))}catch(e){alertText('Browser storage unavailable; download a backup before closing.')} }
 function press(el,value){el.setAttribute('aria-pressed',String(value))}
-function showSection(s){section=s;$('letter-panel').hidden=s!=='letters';$('word-panel').hidden=s!=='words';press($('tab-letters'),s==='letters');press($('tab-words'),s==='words');stopSpeech()}
+function showSection(s){section=s;$('letter-panel').hidden=s!=='letters';$('word-panel').hidden=s!=='words';press($('tab-letters'),s==='letters');press($('tab-words'),s==='words');press($('tab-report'),s==='report');if(s==='report')$('records').open=true;stopSpeech()}
 let audioCtx=null, activeSound=null, soundRun=0, soundTimers=[];const soundBuffers=new Map();let activeClip=null;function stopSpeech(){soundRun++;for(const t of soundTimers)clearTimeout(t);soundTimers=[];if(activeSound){try{activeSound.stop()}catch(e){}activeSound=null}if($('sound-tiles')){for(const b of $('sound-tiles').children)b.classList.remove('sounding');$('sound-tiles').classList.remove('blended')}if($('blend-status'))$('blend-status').textContent='';if(activeClip){activeClip.pause();activeClip=null}if('speechSynthesis'in window)window.speechSynthesis.cancel()}
 function speak(t){stopSpeech();if(window.WORD_AUDIO?.[t]){const clip=new Audio(window.WORD_AUDIO[t]);activeClip=clip;clip.play().catch(()=>{if(activeClip===clip){activeClip=null;speakDevice(t)}});return}speakDevice(t)}function speakDevice(t){try{if(!('speechSynthesis'in window))throw Error();stopSpeech();const u=new SpeechSynthesisUtterance(t);u.lang='en-US';u.rate=.8;u.onerror=()=>alertText('Audio could not play. Check that a speech voice is enabled on your phone.');speechSynthesis.speak(u)}catch(e){alertText('Speech audio is not available in this browser.')}}
 
@@ -100,12 +105,31 @@ $('word-back').onclick=()=>wordMove(wi-1);$('word-next').onclick=()=>wordMove(wi
 $('add-set').onclick=()=>{const name=$('set-name').value.trim().slice(0,40),words=cleanWords($('set-words').value).slice(0,200);if(!name||!words.length){$('custom-status').textContent='Enter a name and at least one word.';return}const s={id:'custom-'+makeId(),name,words};data.custom.push(s);data.selected=[s.id];save();paintSets();startWords();paintRecords();$('set-name').value='';$('set-words').value='';$('custom-status').textContent='Saved '+name+' with '+words.length+' words.'};
 function row(values){const tr=document.createElement('tr');for(const t of values){const td=document.createElement('td');td.textContent=t;tr.append(td)}return tr}
 function statLabel(s){return [s.tried?s.correct+' / '+s.tried:'—',s.assisted?s.assisted+' assisted':'',s.legacy?s.legacy+' older marks':''].filter(Boolean).join(' · ')}
-function paintRecords(){const r=data.records;const wordList=[...new Set(sets().flatMap(s=>s.words).concat(r.filter(x=>x.kind==='word').map(x=>x.card)))];$('summary').textContent=r.length+' observations saved · '+r.filter(x=>x.result&&!x.assisted&&!x.legacy).length+' unassisted correct';$('alphabet-rows').replaceChildren(...letters.map(l=>row([l+' '+l.toLowerCase(),statLabel(stats(r,l,'name')),statLabel(stats(r,l,'sound'))])));$('word-rows').replaceChildren(...wordList.map(w=>{const s=stats(r,w,'word');return row([w,s.tried?s.correct+' / '+s.tried:'—',s.assisted||'—'])}));$('recent-rows').replaceChildren(...r.slice(-30).reverse().map(x=>row([x.card+' ('+x.kind+')',(x.result?'Correct':'Not yet')+(x.legacy?' · prior record':x.assisted?' · assisted':''),new Date(x.time).toLocaleString()])))}
+function paintReport(rows,cards,kind,target){
+ const groups=reportGroups(rows,cards,kind);
+ const labels={always:'Always gets it',sometimes:'Sometimes gets it',never:'Never gets it',untested:'No independent test yet'};
+ const el=$(target);el.replaceChildren();
+ for(const [status,list] of Object.entries(groups)){
+  const panel=document.createElement('section');panel.className='report-group '+status;
+  const title=document.createElement('h3');title.textContent=labels[status]+' ('+list.length+')';panel.append(title);
+  const tiles=document.createElement('div');tiles.className='report-tiles';
+  if(!list.length){const empty=document.createElement('p');empty.className='report-empty';empty.textContent='None';tiles.append(empty)}
+  for(const item of list){
+   const tile=document.createElement('div');tile.className='report-tile';
+   const card=document.createElement('strong');card.textContent=kind==='word'?item.card:item.card+' '+item.card.toLowerCase();
+   const count=document.createElement('span');count.textContent=item.tried?item.correct+' / '+item.tried+' correct':item.assisted?'Assisted only':item.legacy?'Older marks only':'Not tested';
+   tile.append(card,count);
+   if(item.tried===1||item.assisted||item.legacy){const extra=document.createElement('small');extra.textContent=[item.tried===1?'1 attempt only':'',item.assisted?item.assisted+' assisted':'',item.legacy?item.legacy+' older marks':''].filter(Boolean).join(' · ');tile.append(extra)}
+   tiles.append(tile)
+  }panel.append(tiles);el.append(panel)
+ }
+}
+function paintRecords(){const r=data.records;const wordList=[...new Set(sets().flatMap(s=>s.words).concat(r.filter(x=>x.kind==='word').map(x=>x.card)))];paintReport(r,letters,'name','report-names');paintReport(r,letters,'sound','report-sounds');paintReport(r,wordList,'word','report-words');$('summary').textContent=r.length+' observations saved · '+r.filter(x=>x.result&&!x.assisted&&!x.legacy).length+' unassisted correct';$('alphabet-rows').replaceChildren(...letters.map(l=>row([l+' '+l.toLowerCase(),statLabel(stats(r,l,'name')),statLabel(stats(r,l,'sound'))])));$('word-rows').replaceChildren(...wordList.map(w=>{const s=stats(r,w,'word');return row([w,s.tried?s.correct+' / '+s.tried:'—',s.assisted||'—'])}));$('recent-rows').replaceChildren(...r.slice(-30).reverse().map(x=>row([x.card+' ('+x.kind+')',(x.result?'Correct':'Not yet')+(x.legacy?' · prior record':x.assisted?' · assisted':''),new Date(x.time).toLocaleString()])))}
 function download(content,name,type){const url=URL.createObjectURL(new Blob([content],{type}));const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 $('export-csv').onclick=()=>download(['Date,Card,Skill,Result,Assistance',...data.records.map(r=>[r.time,r.card,r.kind,r.result?'Correct':'Not yet',r.legacy?'Not recorded':r.assisted?'Assisted':'Independent'].join(','))].join('\r\n'),'reading-practice-results.csv','text/csv');
 $('backup').onclick=()=>download(JSON.stringify(data,null,2),'reading-practice-backup.json','application/json');
 $('import-button').onclick=()=>$('import-file').click();$('import-file').onchange=async()=>{const f=$('import-file').files[0];if(!f)return;try{if(f.size>5000000)throw Error('Backup too large.');const raw=await f.text();let incoming,custom=[];if(f.name.toLowerCase().endsWith('.csv'))incoming=parseOldCSV(raw);else{const p=JSON.parse(raw);if(!Array.isArray(p.records))throw Error('Invalid backup.');incoming=p.records;custom=(p.custom||[]).filter(s=>s&&typeof s.id==='string'&&typeof s.name==='string'&&Array.isArray(s.words)&&s.words.every(validWord))}const old=data.records.length;data.records=mergeRows(data.records,incoming);for(const s of custom)if(!sets().some(x=>x.id===s.id))data.custom.push(s);save();paintRecords();paintSets();paintLetter();paintWord();$('import-status').textContent=(data.records.length-old)+' additional observations imported.'}catch(e){$('import-status').textContent=e.message}$('import-file').value=''};
-$('tab-letters').onclick=()=>showSection('letters');$('tab-words').onclick=()=>showSection('words');
-document.addEventListener('keydown',e=>{if(['INPUT','TEXTAREA','BUTTON'].includes(e.target.tagName))return;if(e.key==='ArrowRight'){e.preventDefault();section==='letters'?letterMove(li+1):wordMove(wi+1)}else if(e.key==='ArrowLeft'){e.preventDefault();section==='letters'?letterMove(li-1):wordMove(wi-1)}});
+$('tab-letters').onclick=()=>showSection('letters');$('tab-words').onclick=()=>showSection('words');$('tab-report').onclick=()=>showSection('report');
+document.addEventListener('keydown',e=>{if(section==='report'||['INPUT','TEXTAREA','BUTTON'].includes(e.target.tagName))return;if(e.key==='ArrowRight'){e.preventDefault();section==='letters'?letterMove(li+1):wordMove(wi+1)}else if(e.key==='ArrowLeft'){e.preventDefault();section==='letters'?letterMove(li-1):wordMove(wi-1)}});
 paintLetter();paintSets();startWords();paintRecords();
 }
